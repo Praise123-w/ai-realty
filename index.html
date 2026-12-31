@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Realty</title>
+<style>:root{color-scheme:light dark}body{font:16px system-ui,sans-serif;max-width:600px;margin:auto;padding:16px}h1{color:#178a66;margin:0}
+input,select,textarea,button{font:inherit;padding:10px;margin:4px 0;width:100%;box-sizing:border-box}article{border-left:4px solid #178a66;padding:8px 12px;margin:12px 0}img{max-width:100%}</style></head>
+<body><h1>AI Realty</h1><p>Find. Compare. Verify.</p><p id="msg" role="status"></p><main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const URL_='https://dhlgwmjobwfpwlahzywx.supabase.co', KEY='sb_publishable_GfOGgbBrEBjk-RgMkrtlFA_n47rKcOf';
+const app=document.getElementById('app'), say=t=>document.getElementById('msg').textContent=t;
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const ok=({data,error})=>{if(error){say(error.message);throw error}return data};
+const btn=(t,fn)=>el('button',{type:'button',textContent:t,onclick:fn});
+const inp=(name,label,o={})=>el('input',{name,placeholder:label,ariaLabel:label,...o});
+let db,me;
+async function start(){
+ db=supabase.createClient(URL_,KEY);
+ const {data:{session}}=await db.auth.getSession();
+ if(!session)return login();
+ me=ok(await db.from('profiles').select().eq('id',session.user.id).single());
+ home();
+}
+function login(){
+ const f=el('form',{},inp('email','Email',{type:'email',required:true}),inp('password','Password (8+ characters)',{type:'password',minLength:8,required:true}),el('button',{textContent:'Log in'}));
+ const creds=()=>({email:f.email.value,password:f.password.value});
+ f.onsubmit=async e=>{e.preventDefault();ok(await db.auth.signInWithPassword(creds()));say('');start()};
+ app.replaceChildren(f,btn('Create student account',async()=>{if(!f.reportValidity())return;ok(await db.auth.signUp(creds()));say('Account created. Check your email if asked to confirm, then log in.')}));
+}
+async function home(){
+ const staff=me.role!=='student', admin=['admin','super_admin'].includes(me.role);
+ const list=ok(await db.from('properties').select('*,photos(path)').order('id'));
+ app.replaceChildren(el('p',{textContent:me.email+' ('+me.role+')'}),btn('Log out',async()=>{await db.auth.signOut();login()}));
+ if(staff)app.append(btn('Add property',()=>edit()));
+ if(me.role==='super_admin')app.append(btn('Manage roles',roles));
+ if(!list.length)app.append(el('p',{textContent:'No properties yet.'}));
+ for(const p of list){
+  const card=el('article',{},el('b',{textContent:'AR-'+p.id+' '+p.title}),el('p',{textContent:`${p.area}, ${p.type}. Rent ₦${p.rent}, other charges ₦${p.charges}. ${p.status}. ${p.description||''}`}));
+  for(const {path} of p.photos){const {data}=await db.storage.from('photos').createSignedUrl(path,3600);if(data)card.append(el('img',{src:data.signedUrl,alt:p.title}))}
+  if(admin||(staff&&p.created_by===me.id))card.append(btn('Edit',()=>edit(p)));
+  if(admin)for(const s of ['verified','unverified','unavailable'])card.append(btn('Mark '+s,async()=>{ok(await db.from('properties').update({status:s}).eq('id',p.id).select().single());home()}));
+  app.append(card);
+ }
+}
+async function edit(p={}){
+ const o=p.id?ok(await db.from('owners').select().eq('property_id',p.id).maybeSingle())||{}:{};
+ const f=el('form',{},
+  inp('title','Title',{required:true,value:p.title||''}),inp('area','Area (Ugbowo, BDPA, Oluku)',{required:true,value:p.area||''}),
+  inp('type','Type (self-contain, single room)',{required:true,value:p.type||''}),inp('facilities','Facilities, comma separated',{value:(p.facilities||[]).join(', ')}),
+  inp('rent','Yearly rent',{type:'number',min:0,required:true,value:p.rent??''}),inp('charges','Other charges',{type:'number',min:0,value:p.charges??0}),
+  inp('available_from','Available from',{type:'date',value:p.available_from||''}),
+  el('textarea',{name:'description',placeholder:'Description',value:p.description||''}),el('textarea',{name:'inspection_notes',placeholder:'Inspection notes (students can see these)',value:p.inspection_notes||''}),
+  inp('owner','Owner name (private)',{value:o.name||''}),inp('phone','Owner phone (private)',{value:o.phone||''}),
+  inp('photo','Add photo',{type:'file',accept:'image/*'}),el('button',{textContent:'Save property'}),btn('Cancel',home));
+ f.onsubmit=async e=>{e.preventDefault();say('Saving…');
+  const v=n=>f.elements[n].value.trim();
+  const row={title:v('title'),area:v('area'),type:v('type').toLowerCase(),facilities:v('facilities').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean),rent:+v('rent'),charges:+v('charges'),available_from:v('available_from')||null,description:v('description'),inspection_notes:v('inspection_notes')};
+  const saved=ok(await (p.id?db.from('properties').update(row).eq('id',p.id):db.from('properties').insert(row)).select().single());
+  p=saved;
+  ok(await db.from('owners').upsert({property_id:p.id,name:v('owner'),phone:v('phone')}));
+  const file=f.elements.photo.files[0];
+  if(file){const path=p.id+'/'+crypto.randomUUID();ok(await db.storage.from('photos').upload(path,file));ok(await db.from('photos').insert({property_id:p.id,path}))}
+  say('Saved.');home()};
+ app.replaceChildren(f);
+}
+async function roles(){
+ const users=ok(await db.from('profiles').select().neq('id',me.id));
+ app.replaceChildren(btn('Back',home),...users.map(u=>{const s=el('select',{},...['student','field_staff','admin','super_admin'].map(r=>el('option',{textContent:r})));s.value=u.role;
+  s.onchange=async()=>{ok(await db.from('profiles').update({role:s.value}).eq('id',u.id).select().single());say('Role updated.')};
+  return el('label',{},u.email||u.id,s)}));
+}
+if(URL_.startsWith('PASTE'))say('Setup needed: add your Supabase URL and public key in index.html.');else start();
+</script></body></html>
